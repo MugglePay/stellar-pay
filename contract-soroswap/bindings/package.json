@@ -13,5 +13,10 @@
   },
   "devDependencies": {
     "typescript": "^5.6.2"
+  },
+  "overrides": {
+    "@stellar/stellar-sdk": {
+      "toml": "5.0.1"
+    }
   }
 }
