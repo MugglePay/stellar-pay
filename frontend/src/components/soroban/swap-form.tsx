@@ -11,7 +11,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { CONFIG } from "@/config";
 import {
-  contractInvoke,
   contractTransaction,
   useSendTransaction,
 } from "@soroban-react/contracts";
@@ -20,15 +19,8 @@ import {
   Contract,
   Horizon,
   nativeToScVal,
-  xdr,
 } from "@stellar/stellar-sdk";
-import {
-  addressToScVal,
-  decodei128ScVal,
-  i128ToScVal,
-  scvalToBigNumber,
-} from "@/helpers/utils";
-import { scValToJs } from "@/helpers/convert";
+import { addressToScVal, i128ToScVal } from "@/helpers/utils";
 
 const SorobanSwapForm = () => {
   const sorobanContext = useSorobanReact();
@@ -57,28 +49,6 @@ const SorobanSwapForm = () => {
       throw error;
     }
   }
-
-  const getExpectedAmount = async (amount: number) => {
-    try {
-      const contract = new Contract(env.contractAddress);
-      const result = await contractInvoke({
-        contractAddress: contract.contractId(),
-        method: "get_expected_amount",
-        args: [
-          i128ToScVal(BigInt(Math.floor(amount * 10_000_000))),
-          addressToScVal(env.nativeToken.address),
-          addressToScVal(env.outputToken.address),
-        ],
-        sorobanContext,
-      });
-
-      const val = scValToJs(result as xdr.ScVal);
-
-      return val;
-    } catch (error: any) {
-      throw new Error(error.message ?? "Failed to get expected amount");
-    }
-  };
 
   const doSwap = async (amount: number) => {
     try {
@@ -130,7 +100,6 @@ const SorobanSwapForm = () => {
       if (amountInXlm <= 0) throw new Error("Amount must be greater than 0");
 
       if (address) {
-        // const expectedAmount = await getExpectedAmount(amountInXlm);
         const swappedAmount = await doSwap(amountInXlm);
         console.log(swappedAmount);
       }

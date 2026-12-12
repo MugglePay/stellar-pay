@@ -29,21 +29,9 @@ export function scvalToBigInt(scval: xdr.ScVal | undefined): BigInt {
       const { high, low } = scval.i64();
       return bufToBigint(new Int32Array([high, low]));
     }
-    case "scvU128": {
-      const parts = scval.u128();
-      const a = parts.hi();
-      const b = parts.lo();
+    case "scvU128":
+    case "scvI128":
       return decodei128ScVal(scval);
-      // return bufToBigint(new Uint32Array([a.high, a.low, b.high, b.low]));
-    }
-    case "scvI128": {
-      const parts = scval.i128();
-      const a = parts.hi();
-      const b = parts.lo();
-
-      return decodei128ScVal(scval);
-      // return bufToBigint(new Int32Array([a.high, a.low, b.high, b.low]));
-    }
     default: {
       throw new Error(
         `Invalid type for scvalToBigInt: ${scval?.switch().name}`

@@ -1,84 +1,110 @@
 #![cfg(test)]
-extern crate std;
 
 use crate::contract::{MuggleDex, MuggleDexClient};
-
 use soroban_sdk::{
-    testutils::Address as _,
-    Address, Env, String,
+    contract, contractimpl, symbol_short, testutils::Address as _,
+    token::{StellarAssetClient, TokenClient},
+    vec, Address, Env, Vec,
 };
-use soroban_sdk::token::{StellarAssetClient, TokenClient};
 
-fn create_token_contract<'a>(
-  e: &Env,
-  admin: &Address,
-) -> (Address, TokenClient<'a>, StellarAssetClient<'a>) {
-  let contract_address = e
-      .register_stellar_asset_contract_v2(admin.clone())
-      .address();
-  (
-    contract_address.clone(),
-    TokenClient::new(e, &contract_address),
-    StellarAssetClient::new(e, &contract_address),
-  )
+// A single local contract implements both the router and the pair. Its token
+// balances are the reserves, and the fixed 2:1 quote makes path errors visible.
+#[contract]
+struct MockRouter;
+
+#[contractimpl]
+impl MockRouter {
+    pub fn __constructor(env: Env, factory: Address, path: Vec<Address>) {
+        env.storage().instance().set(&symbol_short!("factory"), &factory);
+        env.storage().instance().set(&symbol_short!("path"), &path);
+    }
+
+    pub fn get_amounts_out(env: Env, factory: Address, amount: i128, path: Vec<Address>) -> Vec<i128> {
+        assert_eq!(env.storage().instance().get(&symbol_short!("factory")), Some(factory));
+        assert_eq!(path, Self::path(&env));
+        vec![&env, amount, amount * 2]
+    }
+
+    pub fn router_pair_for(env: Env, input: Address, output: Address) -> Address {
+        assert_eq!(vec![&env, input, output], Self::path(&env));
+        env.current_contract_address()
+    }
+
+    pub fn get_reserves(env: Env) -> (i128, i128) {
+        let path = Self::path(&env);
+        let pair = env.current_contract_address();
+        (
+            TokenClient::new(&env, &path.first().unwrap()).balance(&pair),
+            TokenClient::new(&env, &path.last().unwrap()).balance(&pair),
+        )
+    }
+
+    pub fn router_get_amount_out(amount: i128, reserve_in: i128, reserve_out: i128) -> i128 {
+        assert!(reserve_in > 0 && reserve_out >= amount * 2);
+        amount * 2
+    }
+
+    pub fn swap_exact_tokens_for_tokens(
+        env: Env,
+        amount: i128,
+        minimum: i128,
+        path: Vec<Address>,
+        recipient: Address,
+        deadline: u64,
+    ) -> Vec<i128> {
+        assert_eq!(path, Self::path(&env));
+        assert!(deadline >= env.ledger().timestamp());
+        let output = amount * 2;
+        assert_eq!(minimum, output - output * 50 / 10_000);
+        let pair = env.current_contract_address();
+        TokenClient::new(&env, &path.first().unwrap()).transfer(&recipient, &pair, &amount);
+        TokenClient::new(&env, &path.last().unwrap()).transfer(&pair, &recipient, &output);
+        vec![&env, amount, output]
+    }
+
+    fn path(env: &Env) -> Vec<Address> {
+        env.storage().instance().get(&symbol_short!("path")).unwrap()
+    }
 }
 
 #[test]
 fn test_full_flow() {
-  let env = Env::default();
-  env.mock_all_auths();
+    let env = Env::default();
+    env.mock_all_auths();
 
-  const MUL_VAL: u64 = u64::pow(10, 4);
+    let admin = Address::generate(&env);
+    let customer = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let factory = Address::generate(&env);
+    let input = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let output = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let router = env.register(MockRouter, (factory.clone(), vec![&env, input.clone(), output.clone()]));
+    let dex = env.register(MuggleDex, ());
+    let client = MuggleDexClient::new(&env, &dex);
+    client.initialize(&router, &factory, &admin, &None);
+    let config = client.get_config();
+    assert_eq!(config.router, router);
+    assert_eq!(config.factory, factory);
 
-  let xlm_address =  "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"; // XLM ADDRESS
-  let usdc_address =  "CAAFIHB4I7WQMJMKC22CZVQNNX7EONWSOMT6SUXK6I3G3F6J4XFRWNDI"; // XLM ADDRESS
-  let soroswap_router =  "CCPEDSWPNWJTRIODNYO3THDJ6RYTMMAMDCGAIORRISXKGYU632Y475IF"; // SOROSWAP ROUTER ADDRESS
-  let soroswap_factory =  "CD7OQTUYT7J4BN6EQWK6XX5SVDWFLKKFZ3PJ7GUJGLFIJSV52ZIQBWLG"; // SOROSWAP FACTORY ADDRESS
+    let amount = 5_000_000_i128;
+    let reserve = 100_000_000_i128;
+    let input_admin = StellarAssetClient::new(&env, &input);
+    input_admin.mint(&customer, &(amount * 2));
+    input_admin.mint(&router, &reserve);
+    StellarAssetClient::new(&env, &output).mint(&router, &reserve);
 
-  let input_token = Address::from_string(&String::from_str(&env, xlm_address));
-  let output_token = Address::from_string(&String::from_str(&env, usdc_address));
+    let expected = client.get_expected_amount(&amount, &input, &output);
+    assert_eq!(expected, 10_000_000);
+    let deadline = env.ledger().sequence() + 100;
+    let actual = client.swap(&customer, &merchant, &amount, &input, &output, &deadline);
+    assert_eq!(actual, expected);
 
-  // Create test accounts
-  let admin = Address::generate(&env);
-  let customer = Address::generate(&env);
-  let merchant = Address::generate(&env);
-  let deadline = 1391440;
-
-  // Create mock router
-  let router = Address::from_string(&String::from_str(&env, soroswap_router));
-  let factory = Address::from_string(&String::from_str(&env, soroswap_factory));
-  // let router = Address::generate(&env);
-  // let factory = Address::generate(&env);
-
-  // Input Token
-  let (send_token_id, send_token_client, send_token_admin_client) =
-      create_token_contract(&env, &admin);
-  send_token_admin_client.mint(&customer.clone(), &(1000_i128 * MUL_VAL as i128));
-
-  // Output Token
-  let (recv_token_id, recv_token_client, recv_token_admin_client) =
-      create_token_contract(&env, &admin);
-  recv_token_admin_client.mint(&merchant.clone(), &(100_i128 * MUL_VAL as i128));
-
-  // Deploy contract
-  let contract_id = env.register_contract(None, MuggleDex);
-  let contract_client = MuggleDexClient::new(&env, &contract_id);
-
-  // Initialize contract test
-  contract_client.initialize(&router, &factory, &admin, &None);
-
-  let config = contract_client.get_config();
-
-  assert_eq!(config.router, router);
-  assert_eq!(config.factory, factory);
-
-  // Get expected amount
-  let xlm_amount = 5000000; // 5 XLM
-  let expected_amount = contract_client.get_expected_amount(&xlm_amount, &input_token, &output_token);
-  assert!(expected_amount > 0);
-
-
-  // Test swap
-  let amount_out = contract_client.swap(&customer, &merchant, &xlm_amount, &input_token, &output_token, &deadline);
-  assert_eq!(amount_out, expected_amount);
+    let sent = TokenClient::new(&env, &input);
+    let received = TokenClient::new(&env, &output);
+    assert_eq!(sent.balance(&customer), amount);
+    assert_eq!(sent.balance(&router), reserve + amount);
+    assert_eq!(received.balance(&router), reserve - expected);
+    assert_eq!(received.balance(&merchant), expected);
+    assert_eq!(sent.balance(&dex), 0);
+    assert_eq!(received.balance(&dex), 0);
 }
